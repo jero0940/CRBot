@@ -1,1 +1,380 @@
+name: Build APK
+on:
+  push:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Crear proyecto
+        run: |
+          set -e
+          mkdir -p CRBot/app/src/main/java/com/example/crbot CRBot/app/src/main/assets CRBot/app/src/main/res/xml CRBot/app/src/main/res/values
+          cd CRBot
+          cat > settings.gradle.kts <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories { google(); mavenCentral() }
+          }
+          rootProject.name = "CRBot"
+          include(":app")
+          EOF
+          cat > build.gradle.kts <<'EOF'
+          plugins {
+              id("com.android.application") version "8.1.4" apply false
+              id("org.jetbrains.kotlin.android") version "1.9.22" apply false
+          }
+          EOF
+          cat > gradle.properties <<'EOF'
+          org.gradle.jvmargs=-Xmx2g
+          android.useAndroidX=true
+          EOF
+          cat > app/build.gradle.kts <<'EOF'
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+          }
+          android {
+              namespace = "com.example.crbot"
+              compileSdk = 34
+              defaultConfig {
+                  applicationId = "com.example.crbot"
+                  minSdk = 26
+                  targetSdk = 34
+                  versionCode = 1
+                  versionName = "1.0"
+              }
+              androidResources { noCompress += listOf("onnx") }
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+              kotlinOptions { jvmTarget = "17" }
+          }
+          dependencies {
+              implementation("androidx.appcompat:appcompat:1.6.1")
+              implementation("com.microsoft.onnxruntime:onnxruntime-android:1.16.3")
+              implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.7.3")
+          }
+          EOF
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+              <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+              <application android:label="CR Bot" android:allowBackup="false" android:theme="@style/Theme.AppCompat.Light.DarkActionBar">
+                  <activity android:name=".MainActivity" android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+                  <service android:name=".ScreenCaptureService" android:exported="false" android:foregroundServiceType="mediaProjection" />
+                  <service android:name=".BotAccessibilityService" android:exported="true" android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+                      <intent-filter><action android:name="android.accessibilityservice.AccessibilityService" /></intent-filter>
+                      <meta-data android:name="android.accessibilityservice" android:resource="@xml/accessibility_config" />
+                  </service>
+              </application>
+          </manifest>
+          EOF
+          cat > app/src/main/res/xml/accessibility_config.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+              android:accessibilityEventTypes="typeWindowStateChanged"
+              android:accessibilityFeedbackType="feedbackGeneric"
+              android:canPerformGestures="true"
+              android:notificationTimeout="100"
+              android:description="@string/accessibility_description" />
+          EOF
+          cat > app/src/main/res/values/strings.xml <<'EOF'
+          <resources>
+              <string name="app_name">CR Bot</string>
+              <string name="accessibility_description">Permite a CR Bot simular toques y dibujar predicciones.</string>
+          </resources>
+          EOF
+          cat > app/src/main/java/com/example/crbot/MainActivity.kt <<'EOF'
+          package com.example.crbot
+          import android.app.Activity
+          import android.content.Intent
+          import android.media.projection.MediaProjectionManager
+          import android.os.Build
+          import android.os.Bundle
+          import android.widget.Button
+          import android.widget.LinearLayout
+          import android.widget.TextView
+          import androidx.appcompat.app.AppCompatActivity
 
+          class MainActivity : AppCompatActivity() {
+              private val REQ = 1001
+              private lateinit var status: TextView
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  val layout = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      setPadding(48, 48, 48, 48)
+                  }
+                  status = TextView(this).apply {
+                      text = "1) Activa el servicio de accesibilidad\n2) Inicia captura\n3) Abre Clash Royale"
+                  }
+                  layout.addView(status)
+                  layout.addView(Button(this).apply {
+                      text = "Abrir Accesibilidad"
+                      setOnClickListener { startActivity(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
+                  })
+                  layout.addView(Button(this).apply {
+                      text = "Iniciar captura"
+                      setOnClickListener {
+                          val mgr = getSystemService(MediaProjectionManager::class.java)
+                          startActivityForResult(mgr.createScreenCaptureIntent(), REQ)
+                      }
+                  })
+                  setContentView(layout)
+              }
+              @Deprecated("Deprecated in Java")
+              override fun onActivityResult(req: Int, res: Int, data: Intent?) {
+                  super.onActivityResult(req, res, data)
+                  if (req == REQ && res == Activity.RESULT_OK && data != null) {
+                      val i = Intent(this, ScreenCaptureService::class.java).apply {
+                          putExtra("code", res); putExtra("data", data)
+                      }
+                      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(i)
+                      else startService(i)
+                      status.text = "Captura activa. Abre Clash Royale."
+                  }
+              }
+          }
+          EOF
+          cat > app/src/main/java/com/example/crbot/ScreenCaptureService.kt <<'EOF'
+          package com.example.crbot
+          import android.app.*
+          import android.content.Context
+          import android.content.Intent
+          import android.graphics.PixelFormat
+          import android.hardware.display.DisplayManager
+          import android.hardware.display.VirtualDisplay
+          import android.media.ImageReader
+          import android.media.projection.MediaProjection
+          import android.media.projection.MediaProjectionManager
+          import android.os.*
+          import android.util.DisplayMetrics
+          import android.view.WindowManager
+
+          class ScreenCaptureService : Service() {
+              private var projection: MediaProjection? = null
+              private var vd: VirtualDisplay? = null
+              private var reader: ImageReader? = null
+              private val thread = HandlerThread("bot").apply { start() }
+              private val handler = Handler(thread.looper)
+              private lateinit var bot: GameBot
+              override fun onBind(i: Intent?): IBinder? = null
+              override fun onStartCommand(i: Intent?, f: Int, s: Int): Int {
+                  startForeground(1, notif())
+                  val code = i?.getIntExtra("code", 0) ?: return START_NOT_STICKY
+                  @Suppress("DEPRECATION")
+                  val data = i.getParcelableExtra<Intent>("data") ?: return START_NOT_STICKY
+                  projection = (getSystemService(MediaProjectionManager::class.java)).getMediaProjection(code, data)
+                  val m = DisplayMetrics()
+                  @Suppress("DEPRECATION")
+                  (getSystemService(Context.WINDOW_SERVICE) as WindowManager).defaultDisplay.getRealMetrics(m)
+                  reader = ImageReader.newInstance(m.widthPixels, m.heightPixels, PixelFormat.RGBA_8888, 2)
+                  vd = projection?.createVirtualDisplay("crbot", m.widthPixels, m.heightPixels, m.densityDpi, DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, reader!!.surface, null, handler)
+                  bot = GameBot(applicationContext, m.widthPixels, m.heightPixels)
+                  reader!!.setOnImageAvailableListener({ r ->
+                      val img = r.acquireLatestImage() ?: return@setOnImageAvailableListener
+                      try { bot.onFrame(img) } finally { img.close() }
+                  }, handler)
+                  return START_STICKY
+              }
+              private fun notif(): Notification {
+                  val ch = NotificationChannel("bot", "CR Bot", NotificationManager.IMPORTANCE_LOW)
+                  getSystemService(NotificationManager::class.java).createNotificationChannel(ch)
+                  return Notification.Builder(this, "bot").setContentTitle("CR Bot activo").setSmallIcon(android.R.drawable.ic_menu_compass).build()
+              }
+              override fun onDestroy() {
+                  reader?.close(); vd?.release(); projection?.stop(); thread.quitSafely()
+                  super.onDestroy()
+              }
+          }
+          EOF
+          cat > app/src/main/java/com/example/crbot/GameBot.kt <<'EOF'
+          package com.example.crbot
+          import android.content.Context
+          import android.graphics.Bitmap
+          import android.media.Image
+          import java.nio.ByteBuffer
+
+          class GameBot(private val ctx: Context, private val w: Int, private val h: Int) {
+              private val detector = YoloDetector(ctx, "clash_yolo.onnx")
+              private val policy = PpoPolicy(ctx, "cr_policy.onnx")
+              private var last = 0L
+              private val interval = 250L
+              fun onFrame(image: Image) {
+                  val now = System.currentTimeMillis()
+                  if (now - last < interval) return
+                  last = now
+                  val bmp = toBitmap(image)
+                  val dets = detector.detect(bmp)
+                  val elixir = 5f
+                  val hand = IntArray(4) { -1 }
+                  val obs = FloatArray(1 + 4 + 20 * 4)
+                  obs[0] = elixir
+                  for (i in 0 until 4) obs[1 + i] = hand[i].toFloat()
+                  dets.take(20).forEachIndexed { i, d ->
+                      val b = 5 + i * 4
+                      obs[b] = d.classId.toFloat()
+                      obs[b + 1] = d.cx / 640f
+                      obs[b + 2] = d.cy / 640f
+                      obs[b + 3] = d.confidence
+                  }
+                  val action = policy.act(obs)
+                  if (action != null && action.confidence > 0.6f) {
+                      BotAccessibilityService.instance?.performTap(action.x, action.y)
+                  }
+                  BotAccessibilityService.instance?.updateOverlay(dets, action)
+              }
+              private fun toBitmap(image: Image): Bitmap {
+                  val p = image.planes[0]
+                  val buf: ByteBuffer = p.buffer
+                  val rowPad = p.rowStride - p.pixelStride * image.width
+                  val bmp = Bitmap.createBitmap(image.width + rowPad / p.pixelStride, image.height, Bitmap.Config.ARGB_8888)
+                  bmp.copyPixelsFromBuffer(buf)
+                  return Bitmap.createBitmap(bmp, 0, 0, image.width, image.height)
+              }
+          }
+          EOF
+          cat > app/src/main/java/com/example/crbot/YoloDetector.kt <<'EOF'
+          package com.example.crbot
+          import ai.onnxruntime.OnnxTensor
+          import ai.onnxruntime.OrtEnvironment
+          import ai.onnxruntime.OrtSession
+          import android.content.Context
+          import android.graphics.Bitmap
+          import java.nio.FloatBuffer
+
+          data class Detection(val classId: Int, val cx: Float, val cy: Float, val w: Float, val h: Float, val confidence: Float)
+
+          class YoloDetector(ctx: Context, file: String) {
+              private val env = OrtEnvironment.getEnvironment()
+              private val session: OrtSession
+              private val S = 640
+              init {
+                  val bytes = ctx.assets.open(file).readBytes()
+                  session = env.createSession(bytes, OrtSession.SessionOptions())
+              }
+              fun detect(bmp: Bitmap): List<Detection> {
+                  val r = Bitmap.createScaledBitmap(bmp, S, S, true)
+                  val px = IntArray(S * S)
+                  r.getPixels(px, 0, S, 0, 0, S, S)
+                  val input = FloatArray(3 * S * S)
+                  for (i in px.indices) {
+                      input[i] = ((px[i] shr 16 and 0xFF) / 255f)
+                      input[S * S + i] = ((px[i] shr 8 and 0xFF) / 255f)
+                      input[2 * S * S + i] = ((px[i] and 0xFF) / 255f)
+                  }
+                  val shape = longArrayOf(1, 3, S.toLong(), S.toLong())
+                  val t = OnnxTensor.createTensor(env, FloatBuffer.wrap(input), shape)
+                  val out = session.run(mapOf(session.inputNames.iterator().next() to t))
+                  @Suppress("UNCHECKED_CAST")
+                  val raw = (out[0].value as Array<Array<FloatArray>>)[0]
+                  val dets = mutableListOf<Detection>()
+                  for (a in 0 until raw[0].size) {
+                      var best = 0f; var bestC = -1
+                      for (c in 4 until raw.size) {
+                          if (raw[c][a] > best) { best = raw[c][a]; bestC = c - 4 }
+                      }
+                      if (best > 0.3f) dets.add(Detection(bestC, raw[0][a], raw[1][a], raw[2][a], raw[3][a], best))
+                  }
+                  return nms(dets)
+              }
+              private fun nms(d: List<Detection>, thr: Float = 0.45f): List<Detection> {
+                  val s = d.sortedByDescending { it.confidence }.toMutableList()
+                  val k = mutableListOf<Detection>()
+                  while (s.isNotEmpty()) {
+                      val b = s.removeAt(0); k.add(b)
+                      s.removeAll { iou(b, it) > thr && b.classId == it.classId }
+                  }
+                  return k
+              }
+              private fun iou(a: Detection, b: Detection): Float {
+                  val ix = maxOf(0f, minOf(a.cx+a.w/2, b.cx+b.w/2) - maxOf(a.cx-a.w/2, b.cx-b.w/2))
+                  val iy = maxOf(0f, minOf(a.cy+a.h/2, b.cy+b.h/2) - maxOf(a.cy-a.h/2, b.cy-b.h/2))
+                  val inter = ix * iy
+                  val uni = a.w*a.h + b.w*b.h - inter
+                  return if (uni <= 0f) 0f else inter / uni
+              }
+          }
+          EOF
+          cat > app/src/main/java/com/example/crbot/PpoPolicy.kt <<'EOF'
+          package com.example.crbot
+          import ai.onnxruntime.OnnxTensor
+          import ai.onnxruntime.OrtEnvironment
+          import ai.onnxruntime.OrtSession
+          import android.content.Context
+          import java.nio.FloatBuffer
+          import kotlin.math.exp
+
+          data class Action(val cardIndex: Int, val x: Int, val y: Int, val confidence: Float)
+
+          class PpoPolicy(ctx: Context, file: String) {
+              private val env = OrtEnvironment.getEnvironment()
+              private val session: OrtSession
+              init { session = env.createSession(ctx.assets.open(file).readBytes(), OrtSession.SessionOptions()) }
+              fun act(obs: FloatArray): Action? {
+                  val t = OnnxTensor.createTensor(env, FloatBuffer.wrap(obs), longArrayOf(1, obs.size.toLong()))
+                  val out = session.run(mapOf(session.inputNames.iterator().next() to t))
+                  @Suppress("UNCHECKED_CAST")
+                  val logits = (out[0].value as Array<FloatArray>)[0]
+                  return Action(logits[0].toInt().coerceIn(0, 3), (logits[1] * 1080).toInt(), (logits[2] * 1920).toInt(), 1f / (1f + exp(-logits[3])))
+              }
+          }
+          EOF
+          cat > app/src/main/java/com/example/crbot/BotAccessibilityService.kt <<'EOF'
+          package com.example.crbot
+          import android.accessibilityservice.AccessibilityService
+          import android.accessibilityservice.GestureDescription
+          import android.graphics.Path
+          import android.view.accessibility.AccessibilityEvent
+
+          class BotAccessibilityService : AccessibilityService() {
+              companion object { @Volatile var instance: BotAccessibilityService? = null }
+              private var overlay: OverlayView? = null
+              override fun onServiceConnected() {
+                  super.onServiceConnected()
+                  instance = this
+                  overlay = OverlayView(this).also { it.attach(this) }
+              }
+              override fun onAccessibilityEvent(e: AccessibilityEvent?) {}
+              override fun onInterrupt() {}
+              fun performTap(x: Int, y: Int) {
+                  val p = Path().apply { moveTo(x.toFloat(), y.toFloat()) }
+                  val g = GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(p, 0, 30)).build()
+                  dispatchGesture(g, null, null)
+              }
+              fun updateOverlay(d: List<Detection>, a: Action?) = overlay?.update(d, a) ?: Unit
+              override fun onDestroy() { overlay?.detach(); instance = null; super.onDestroy() }
+          }
+          EOF
+          cat > app/src/main/java/com/example/crbot/OverlayView.kt <<'EOF'
+          package com.example.crbot
+          import android.content.Context
+          import android.graphics.*
+          import android.view.View
+          import android.view.WindowManager
+
+          class OverlayView(ctx: Context) : View(ctx) {
+              private val wm = ctx.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+              private val boxPaint = Paint().apply { color = Color.RED; strokeWidth = 4f; style = Paint.Style.STROKE }
+              private val linePaint = Paint().apply { color = Color.CYAN; strokeWidth = 3f }
+              private var dets: List<Detection> = emptyList()
+              private var act: Action? = null
+              fun attach(svc: android.accessibilityservice.AccessibilityService) {
+                  val lp = WindowManager.LayoutParams(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY, WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN, PixelFormat.TRANSLUCENT)
+                  wm.addView(this, lp)
+              }
+              fun detach() { try { wm.removeView(this) } catch (_: Exception) {} }
+              fun update(d: List<Detection>, a: Action?) { dets = d; act = a; postInvalidate() }
+              override fun onDraw(c: Canvas) {
+                  super.onDraw(c)
+        
